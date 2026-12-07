@@ -129,4 +129,4 @@ jobs:
             gh release edit "v$VER" --notes "$NOTES"
           else
             gh release create "v$VER" dist/*.apk --title "NekoApp $VER" --notes "$NOTES"
-          fi
+          fi 
