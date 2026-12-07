@@ -24,11 +24,6 @@ on:
         type: string
         required: false
         default: ""
-      notes:
-        description: "Заметки к релизу (одна строка, можно пусто)"
-        type: string
-        required: false
-        default: ""
 
 permissions:
   contents: write
