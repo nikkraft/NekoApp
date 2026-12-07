@@ -20,6 +20,11 @@ on:
         type: boolean
         default: false
       notes:
+        description: "Заметки к релизу (пусто = NekoApp <версия>)"
+        type: string
+        required: false
+        default: ""
+      notes:
         description: "Заметки к релизу (одна строка, можно пусто)"
         type: string
         required: false
@@ -124,4 +129,4 @@ jobs:
             gh release edit "v$VER" --notes "$NOTES"
           else
             gh release create "v$VER" dist/*.apk --title "NekoApp $VER" --notes "$NOTES"
-          fi
+          fi 
