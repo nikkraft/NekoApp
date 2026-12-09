@@ -1,0 +1,162 @@
+name: Release build
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Build type"
+        required: true
+        type: choice
+        default: beta
+        options:
+          - beta
+          - stable
+      version:
+        description: "Version: 3.3.0 for stable, 3.3.0-beta.1 for beta"
+        required: true
+        type: string
+      version_code:
+        description: "versionCode (empty = current + 1)"
+        required: false
+        type: string
+      notes:
+        description: "What's new (one item per line)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      VERSION: ${{ inputs.version }}
+      VERSION_CODE: ${{ inputs.version_code }}
+      NOTES: ${{ inputs.notes }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check version
+        run: |
+          if [ "$CHANNEL" = "beta" ]; then
+            pattern='^[0-9]+(\.[0-9]+)+-(alpha|beta|rc)\.[0-9]+$'
+            hint="3.3.0-beta.1"
+          else
+            pattern='^[0-9]+(\.[0-9]+)+$'
+            hint="3.3.0"
+          fi
+          if ! echo "$VERSION" | grep -Eq "$pattern"; then
+            echo "For '$CHANNEL' the version must look like $hint"; exit 1
+          fi
+          if gh release view "v$VERSION" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists"; exit 1
+          fi
+
+      - name: Find project
+        run: |
+          if [ -f gradlew ]; then
+            echo "PROJECT_DIR=." >> "$GITHUB_ENV"
+          elif [ -f NekoApp.zip ]; then
+            unzip -q NekoApp.zip
+            echo "PROJECT_DIR=NekoApp" >> "$GITHUB_ENV"
+          else
+            echo "No gradlew and no NekoApp.zip in the repository"; exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Set version
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          current=$(grep '^zedsecure.versionCode=' gradle.properties | cut -d= -f2)
+          code="${VERSION_CODE:-$((current + 1))}"
+          sed -i "s/^zedsecure.versionName=.*/zedsecure.versionName=$VERSION/" gradle.properties
+          sed -i "s/^zedsecure.versionCode=.*/zedsecure.versionCode=$code/" gradle.properties
+          grep '^zedsecure.version' gradle.properties
+
+      - name: Download cores
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          chmod +x tools/get-cores.sh gradlew
+          ./tools/get-cores.sh android
+
+      - name: Signing
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Secret KEYSTORE_BASE64 is empty: builds must be signed with the same key to update over each other"; exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
+          {
+            echo "storeFile=release.keystore"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore.properties
+
+      - name: Build
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Collect APKs
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          mkdir -p dist
+          for abi in arm64-v8a armeabi-v7a; do
+            apk=$(find app/build/outputs/apk/release -name "*${abi}*.apk" | head -n1)
+            [ -n "$apk" ] || { echo "APK for $abi not found"; exit 1; }
+            cp "$apk" "dist/NekoApp-$VERSION-$abi.apk"
+          done
+          python3 tools/universal-apk.py \
+            "dist/NekoApp-$VERSION-arm64-v8a.apk" \
+            "dist/NekoApp-$VERSION-universal.apk" \
+            "dist/NekoApp-$VERSION-armeabi-v7a.apk"
+          ls -la dist
+
+      - name: Publish
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          {
+            echo "### What's new"
+            echo
+            if [ -n "$NOTES" ]; then
+              printf '%s\n' "$NOTES" | sed '/^[[:space:]]*$/d; s/^[-*•] *//; s/^/- /'
+            else
+              echo "- Build $VERSION"
+            fi
+            if [ "$CHANNEL" = "beta" ]; then
+              echo
+              echo "> Test build. It may be unstable. Turn on **Beta updates** in Settings to receive the next ones."
+            fi
+          } > notes.md
+          if [ "$CHANNEL" = "beta" ]; then
+            flags="--prerelease"
+            title="NekoApp $VERSION (beta)"
+          else
+            flags="--latest"
+            title="NekoApp $VERSION"
+          fi
+          gh release create "v$VERSION" dist/*.apk \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            $flags \
+            --title "$title" \
+            --notes-file notes.md 
