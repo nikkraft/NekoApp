@@ -120,7 +120,12 @@ jobs:
 
       - name: Collect APKs
         working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          ls -la app/build/outputs/apk/release
           mkdir -p dist
           for abi in arm64-v8a armeabi-v7a; do
             apk=$(find app/build/outputs/apk/release -name "*${abi}*.apk" | head -n1)
@@ -131,19 +136,39 @@ jobs:
             "dist/NekoApp-$VERSION-arm64-v8a.apk" \
             "dist/NekoApp-$VERSION-universal.apk" \
             "dist/NekoApp-$VERSION-armeabi-v7a.apk"
+          # universal-apk.py strips the signature: align and sign the merged APK again
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          uni="dist/NekoApp-$VERSION-universal.apk"
+          "$bt/zipalign" -f -p 4 "$uni" "$uni.aligned"
+          mv "$uni.aligned" "$uni"
+          "$bt/apksigner" sign \
+            --ks release.keystore \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass env:KEY_PASSWORD \
+            "$uni"
+          rm -f dist/*.idsig
           ls -la dist
 
       - name: Signing fingerprint
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
+          failed=0
           for f in dist/*.apk; do
             echo "== $f"
-            "$apksigner" verify --print-certs "$f" 2>&1 | grep -E "Signer #1 certificate (DN|SHA-256)" || true
+            if out=$("$apksigner" verify -v --print-certs "$f" 2>&1); then
+              echo "$out" | grep -iE "^Verifies|Verified using|certificate (DN|SHA-256 digest)" || true
+            else
+              echo "NOT VALID: $f"
+              echo "$out" | head -n 20
+              failed=1
+            fi
           done
-          sha=$("$apksigner" verify --print-certs "dist/NekoApp-$VERSION-arm64-v8a.apk" | grep "Signer #1 certificate SHA-256" | awk '{print $NF}')
-          [ -n "$sha" ] || { echo "Could not read the signing certificate"; exit 1; }
-          echo "CERT_SHA=$sha" >> "$GITHUB_ENV"
+          [ "$failed" = "0" ] || { echo "At least one APK is not signed correctly"; exit 1; }
+          sha=$("$apksigner" verify -v --print-certs "dist/NekoApp-$VERSION-arm64-v8a.apk" 2>&1 \
+            | grep -i "certificate SHA-256 digest" | head -n1 | awk '{print $NF}')
+          echo "CERT_SHA=${sha:-unknown}" >> "$GITHUB_ENV"
 
       - name: Publish
         working-directory: ${{ env.PROJECT_DIR }}
