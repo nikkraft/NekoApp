@@ -16,7 +16,7 @@ on:
         required: true
         type: string
       version_code:
-        description: "versionCode (empty = current + 1)"
+        description: "versionCode (empty = automatic, from build time; must be higher than the installed one)"
         required: false
         type: string
       notes:
@@ -82,7 +82,9 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           current=$(grep '^zedsecure.versionCode=' gradle.properties | cut -d= -f2)
-          code="${VERSION_CODE:-$((current + 1))}"
+          auto=$(date -u +%s)
+          code="${VERSION_CODE:-$auto}"
+          if [ "$code" -le "$current" ]; then echo "versionCode $code must be higher than $current"; exit 1; fi
           sed -i "s/^zedsecure.versionName=.*/zedsecure.versionName=$VERSION/" gradle.properties
           sed -i "s/^zedsecure.versionCode=.*/zedsecure.versionCode=$code/" gradle.properties
           grep '^zedsecure.version' gradle.properties
@@ -131,6 +133,18 @@ jobs:
             "dist/NekoApp-$VERSION-armeabi-v7a.apk"
           ls -la dist
 
+      - name: Signing fingerprint
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
+          for f in dist/*.apk; do
+            echo "== $f"
+            "$apksigner" verify --print-certs "$f" 2>&1 | grep -E "Signer #1 certificate (DN|SHA-256)" || true
+          done
+          sha=$("$apksigner" verify --print-certs "dist/NekoApp-$VERSION-arm64-v8a.apk" | grep "Signer #1 certificate SHA-256" | awk '{print $NF}')
+          [ -n "$sha" ] || { echo "Could not read the signing certificate"; exit 1; }
+          echo "CERT_SHA=$sha" >> "$GITHUB_ENV"
+
       - name: Publish
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
@@ -142,6 +156,8 @@ jobs:
             else
               echo "- Build $VERSION"
             fi
+            echo
+            echo "Signing certificate SHA-256: \`$CERT_SHA\`"
             if [ "$CHANNEL" = "beta" ]; then
               echo
               echo "> Test build. It may be unstable. Turn on **Beta updates** in Settings to receive the next ones."
