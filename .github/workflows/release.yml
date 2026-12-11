@@ -195,9 +195,29 @@ jobs:
             flags="--latest"
             title="NekoApp $VERSION"
           fi
-          gh release create "v$VERSION" dist/*.apk \
-            --repo "${{ github.repository }}" \
-            --target "${{ github.sha }}" \
-            $flags \
-            --title "$title" \
-            --notes-file notes.md 
+          repo="${{ github.repository }}"
+          tag="v$VERSION"
+
+          drop_drafts() {
+            for id in $(gh api "repos/$repo/releases?per_page=30" --jq ".[] | select(.tag_name==\"$tag\" and .draft==true) | .id"); do
+              gh api -X DELETE "repos/$repo/releases/$id" || true
+            done
+          }
+          retry() {
+            n=0
+            until "$@"; do
+              n=$((n + 1))
+              if [ "$n" -ge 4 ]; then echo "Failed after $n attempts: $*"; return 1; fi
+              echo "Attempt $n failed, retrying in $((n * 15))s"
+              sleep $((n * 15))
+            done
+          }
+          create_draft() {
+            drop_drafts
+            gh release create "$tag" --repo "$repo" --target "${{ github.ref_name }}" \
+              $flags --title "$title" --notes-file notes.md --draft
+          }
+
+          retry create_draft
+          retry gh release upload "$tag" dist/*.apk --repo "$repo" --clobber
+          retry gh release edit "$tag" --repo "$repo" --draft=false 
