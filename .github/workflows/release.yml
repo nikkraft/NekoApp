@@ -181,8 +181,6 @@ jobs:
             else
               echo "- Build $VERSION"
             fi
-            echo
-            echo "Signing certificate SHA-256: \`$CERT_SHA\`"
             if [ "$CHANNEL" = "beta" ]; then
               echo
               echo "> Test build. It may be unstable. Turn on **Beta updates** in Settings to receive the next ones."
